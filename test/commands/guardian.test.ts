@@ -21,22 +21,31 @@ describe('azeth guardian', () => {
   beforeEach(() => vi.clearAllMocks());
   afterEach(() => { process.env = { ...saved }; });
 
-  it('reads the guardian key from AZETH_GUARDIAN_KEY and passes the owner key only for the equality refusal', () => {
+  it('reads the guardian key from AZETH_GUARDIAN_KEY; the owner-key refusal is per target account (on-chain, in the SDK)', () => {
     process.env['AZETH_GUARDIAN_KEY'] = '0x' + '5d'.repeat(32);
     process.env['AZETH_PRIVATE_KEY'] = '0x' + '0a'.repeat(32);
     guardianContextFromEnv('baseSepolia');
-    expect(createGuardianContext).toHaveBeenCalledWith(expect.objectContaining({ guardianKey: '0x' + '5d'.repeat(32), ownerKey: '0x' + '0a'.repeat(32) }));
+    expect(createGuardianContext).toHaveBeenCalledWith(expect.objectContaining({ guardianKey: '0x' + '5d'.repeat(32) }));
+    expect(vi.mocked(createGuardianContext).mock.calls[0]![0]).not.toHaveProperty('ownerKey');
   });
 
-  it('refuses without the guardian key, with a malformed key (not echoed), and when it equals the owner key', () => {
+  it('refuses without any key and with a malformed key (not echoed); a guardian key equal to the own key is accepted', () => {
     delete process.env['AZETH_GUARDIAN_KEY'];
-    expect(() => guardianContextFromEnv('baseSepolia')).toThrow(/AZETH_GUARDIAN_KEY is not set/);
+    delete process.env['AZETH_PRIVATE_KEY'];
+    expect(() => guardianContextFromEnv('baseSepolia')).toThrow(/No key/);
     process.env['AZETH_GUARDIAN_KEY'] = '0xdeadbeef';
     expect(() => guardianContextFromEnv('baseSepolia')).toThrow(/malformed/);
     try { guardianContextFromEnv('baseSepolia'); } catch (e) { expect((e as Error).message).not.toContain('deadbeef'); }
     process.env['AZETH_GUARDIAN_KEY'] = '0x' + '0a'.repeat(32);
     process.env['AZETH_PRIVATE_KEY'] = '0x' + '0A'.repeat(32);
-    expect(() => guardianContextFromEnv('baseSepolia')).toThrow(/owner key/);
+    expect(() => guardianContextFromEnv('baseSepolia')).not.toThrow();
+  });
+
+  it('without AZETH_GUARDIAN_KEY the own key (AZETH_PRIVATE_KEY) signs', () => {
+    delete process.env['AZETH_GUARDIAN_KEY'];
+    process.env['AZETH_PRIVATE_KEY'] = '0x' + '0a'.repeat(32);
+    guardianContextFromEnv('baseSepolia');
+    expect(createGuardianContext).toHaveBeenCalledWith(expect.objectContaining({ guardianKey: '0x' + '0a'.repeat(32) }));
   });
 
   it('formats a pending change for the watcher', () => {

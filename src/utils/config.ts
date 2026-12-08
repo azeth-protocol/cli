@@ -87,6 +87,8 @@ export async function createKit(options: CliOptions): Promise<AzethKit> {
     guardianAutoSign,
     // Reserved x402 payment slots persist across CLI runs (retry rule, no index handed out twice).
     slotStoreDir: process.env['AZETH_SLOT_DIR'] ?? join(homedir(), '.azeth', 'slots'),
+    // Guardian co-signature requests persist until completed (`azeth guardian complete <id>` in a later run).
+    guardianRequestDir: process.env['AZETH_GUARDIAN_REQUEST_DIR'] ?? join(homedir(), '.azeth', 'guardian-requests'),
   };
 
   return AzethKit.create(config);
