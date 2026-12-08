@@ -15,8 +15,9 @@ import { join } from 'node:path';
 const KEY_FILE_RE = /^0x[0-9a-fA-F]{64}$/;
 
 /**
- * Save a private key to ~/.azeth/key with secure file permissions.
- * Creates ~/.azeth/ directory (0o700) if it doesn't exist.
+ * Save a private key to ~/.azeth/key with secure file permissions (0o600).
+ * Creates ~/.azeth/ directory (0o700) if it doesn't exist. Never overwrites: if the
+ * key file already exists nothing is written and false is returned.
  * Returns true if saved successfully, false otherwise.
  */
 export function saveKey(privateKey: string): boolean {
@@ -42,12 +43,18 @@ export function saveKey(privateKey: string): boolean {
   }
 
   try {
-    writeFileSync(keyFile, privateKey, { mode: 0o600 });
+    writeFileSync(keyFile, privateKey, { mode: 0o600, flag: 'wx' }); // 'wx': fail if it exists
     chmodSync(keyFile, 0o600);
     return true;
   } catch {
     return false;
   }
+}
+
+/** Whether ~/.azeth/key exists (valid or not). */
+export function keyFileExists(): boolean {
+  const home = homedir();
+  return !!home && existsSync(join(home, '.azeth', 'key'));
 }
 
 /**

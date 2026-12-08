@@ -45,10 +45,11 @@ function validateResponse(body: unknown): DiscoveryEntry[] {
 }
 
 export const discoverCommand = new Command('discover')
-  .description('Find services by capability and reputation')
+  .description('Find services by capability (ranked by a reader\'s own view when --buyer is given; rule rep-v2.1)')
   .option('--capability <cap>', 'Filter by capability')
   .option('--type <type>', 'Filter by entity type (agent|service|infrastructure)')
-  .option('--min-reputation <score>', 'Minimum reputation score (0-100)')
+  .option('--min-reputation <score>', 'Floor on the buyer\'s own-view score (-100..100); needs --buyer with payment history')
+  .option('--buyer <address>', 'Reader whose payment history ranks the results (no global score exists)')
   .option('--limit <n>', 'Maximum results to return', '10')
   .action(async (_opts, cmd: Command) => {
     try {
@@ -57,6 +58,7 @@ export const discoverCommand = new Command('discover')
         capability?: string;
         type?: string;
         minReputation?: string;
+        buyer?: string;
         limit: string;
       }>();
 
@@ -70,6 +72,11 @@ export const discoverCommand = new Command('discover')
       if (localOpts.capability) queryParams.set('capability', localOpts.capability);
       if (localOpts.type) queryParams.set('entityType', localOpts.type);
       if (localOpts.minReputation !== undefined) queryParams.set('minReputation', localOpts.minReputation);
+      if (localOpts.buyer) {
+        if (!/^0x[0-9a-fA-F]{40}$/.test(localOpts.buyer)) throw new Error('Invalid --buyer address');
+        queryParams.set('buyer', localOpts.buyer);
+        queryParams.set('sortByReputation', 'true');
+      }
       queryParams.set('limit', localOpts.limit);
 
       const response = await fetch(`${serverUrl}/api/v1/registry/discover?${queryParams}`, {

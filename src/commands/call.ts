@@ -5,12 +5,11 @@ import { resolveOptions, createKit } from '../utils/config.js';
 import { printHeader, printField, printSuccess, printError, stripAnsi } from '../utils/display.js';
 
 export const callCommand = new Command('call')
-  .description('Call an x402 service — auto-discover, auto-pay, auto-feedback')
+  .description('Call an x402 service — auto-pay (no automatic ratings: use "azeth reputation give")')
   .argument('<url>', 'URL of the service to call')
   .option('--method <method>', 'HTTP method (GET|POST|PUT|DELETE)', 'GET')
   .option('--body <json>', 'JSON request body')
   .option('--max-amount <amount>', 'Maximum payment in USDC (e.g., "1.00")')
-  .option('--no-feedback', 'Disable auto-feedback after call')
   .action(async (url: string, _opts, cmd: Command) => {
     try {
       const cliOpts = resolveOptions(cmd);
@@ -18,7 +17,6 @@ export const callCommand = new Command('call')
         method: string;
         body?: string;
         maxAmount?: string;
-        feedback: boolean;
       }>();
 
       // Validate URL format
@@ -53,7 +51,6 @@ export const callCommand = new Command('call')
         method: localOpts.method,
         maxAmount: localOpts.maxAmount ? parseUSDC(localOpts.maxAmount) : undefined,
         body: localOpts.body,
-        autoReputation: localOpts.feedback,
       });
 
       const elapsed = Date.now() - startTime;
@@ -74,7 +71,7 @@ export const callCommand = new Command('call')
       if (result.response.ok) {
         const MAX_BODY_SIZE = 1_048_576;
         const contentLength = result.response.headers.get('content-length');
-        // Audit #10: Handle NaN from invalid Content-Length (NaN > X is always false)
+        // Internal review #10: Handle NaN from invalid Content-Length (NaN > X is always false)
         const parsedLength = contentLength ? Number(contentLength) : 0;
         if (contentLength && (!Number.isFinite(parsedLength) || parsedLength > MAX_BODY_SIZE)) {
           printError('Response body too large (Content-Length exceeds limit)');

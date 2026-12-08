@@ -230,3 +230,21 @@ describe('createKit', () => {
     }));
   });
 });
+
+describe('createKit slot store (persisted payment-slot allocation)', () => {
+  it('passes AZETH_SLOT_DIR to the SDK as slotStoreDir', async () => {
+    const { AzethKit } = await import('@azeth/sdk');
+    const { createKit } = await import('../../src/utils/config.js');
+    const prevKey = process.env['AZETH_PRIVATE_KEY'];
+    const prevDir = process.env['AZETH_SLOT_DIR'];
+    process.env['AZETH_PRIVATE_KEY'] = '0x' + '11'.repeat(32);
+    process.env['AZETH_SLOT_DIR'] = '/tmp/azeth-cli-test-slots';
+    try {
+      await createKit({ chain: 'baseSepolia' } as never);
+      expect(AzethKit.create).toHaveBeenLastCalledWith(expect.objectContaining({ slotStoreDir: '/tmp/azeth-cli-test-slots' }));
+    } finally {
+      if (prevKey === undefined) delete process.env['AZETH_PRIVATE_KEY']; else process.env['AZETH_PRIVATE_KEY'] = prevKey;
+      if (prevDir === undefined) delete process.env['AZETH_SLOT_DIR']; else process.env['AZETH_SLOT_DIR'] = prevDir;
+    }
+  });
+});

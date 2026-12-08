@@ -1,3 +1,5 @@
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { AzethKit, type AzethKitConfig } from '@azeth/sdk';
 import { isValidChainName, isValidPrivateKey, RPC_ENV_KEYS } from '@azeth/common';
 import type { SupportedChainName } from '@azeth/common';
@@ -23,7 +25,7 @@ export function resolveOptions(cmd: Command): CliOptions {
 
   const chainRaw = opts.chain ?? process.env['AZETH_CHAIN'] ?? 'baseSepolia';
   if (!isValidChainName(chainRaw)) {
-    throw new Error(`Invalid chain "${chainRaw}". Must be one of: base, baseSepolia, ethereumSepolia, ethereum`);
+    throw new Error(`Invalid chain "${chainRaw}". Must be one of: base, baseSepolia, ethereumSepolia, ethereum, arcTestnet`);
   }
 
   const rpcUrl = opts.rpcUrl ?? process.env[RPC_ENV_KEYS[chainRaw]];
@@ -49,7 +51,8 @@ export function resolveOptions(cmd: Command): CliOptions {
  *  Private key is read exclusively from the AZETH_PRIVATE_KEY environment variable.
  *  NEVER pass private keys via command-line arguments (visible in shell history and process listings). */
 export async function createKit(options: CliOptions): Promise<AzethKit> {
-  let privateKey = process.env['AZETH_PRIVATE_KEY'];
+  // Trimmed, like quickstart: a key pasted with a trailing newline or spaces is accepted; blank = unset.
+  let privateKey = process.env['AZETH_PRIVATE_KEY']?.trim() || undefined;
   if (!privateKey) {
     const fileKey = loadKey();
     if (fileKey) {
@@ -82,6 +85,8 @@ export async function createKit(options: CliOptions): Promise<AzethKit> {
     serverUrl: options.serverUrl,
     guardianKey: guardianKey ? guardianKey.trim() as `0x${string}` : undefined,
     guardianAutoSign,
+    // Reserved x402 payment slots persist across CLI runs (retry rule, no index handed out twice).
+    slotStoreDir: process.env['AZETH_SLOT_DIR'] ?? join(homedir(), '.azeth', 'slots'),
   };
 
   return AzethKit.create(config);

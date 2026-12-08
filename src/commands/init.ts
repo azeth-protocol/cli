@@ -1,10 +1,11 @@
 import { Command } from 'commander';
 import chalk from 'chalk';
 import ora from 'ora';
-import { privateKeyToAccount } from 'viem/accounts';
 import { resolveOptions, createKit } from '../utils/config.js';
 import { printHeader, printField, printSuccess, printError } from '../utils/display.js';
-import { TOKENS, type EntityType, type Guardrails } from '@azeth/common';
+import { classifyProtection, defaultSpendingLimitsUSD, getDefaultTokenWhitelist, resolveProtectionAddresses, spendingLimitsToWad, type EntityType, type Guardrails } from '@azeth/common';
+import { printUnprotectedWarning } from '../utils/protection.js';
+import { formatUsdLimit, parseUsdFlag } from '../utils/limits.js';
 
 export const initCommand = new Command('init')
   .description('Deploy a new Azeth smart account with guardian guardrails and register on the trust registry')
@@ -13,10 +14,10 @@ export const initCommand = new Command('init')
   .option('--type <type>', 'Entity type (agent|service|infrastructure)', 'agent')
   .option('--capabilities <caps>', 'Comma-separated capabilities')
   .option('--endpoint <url>', 'Service endpoint URL')
-  .option('--guardian <address>', 'Guardian address for co-signing over-limit operations')
-  .option('--emergency-address <address>', 'Emergency withdrawal destination address')
+  .option('--guardian <address>', 'Guardian address (else AZETH_GUARDIAN_KEY, else owner = UNPROTECTED)')
+  .option('--emergency-address <address>', 'Emergency withdrawal address (else AZETH_EMERGENCY_ADDRESS, else owner = UNPROTECTED)')
   .option('--max-tx <usd>', 'Max USD per transaction (default: $100 testnet, $50 mainnet)')
-  .option('--daily-limit <usd>', 'Max USD per day (default: $1000 testnet, $500 mainnet)')
+  .option('--daily-limit <usd>', 'Max USD in any 24 hours, rolling (default: $1000 testnet, $500 mainnet); gas fees have their own budget: a budget per 24 hours, set at one tenth of the daily limit when the limits are set')
   .action(async (_opts, cmd: Command) => {
     try {
       const cliOpts = resolveOptions(cmd);
@@ -77,76 +78,38 @@ export const initCommand = new Command('init')
         }
       }
 
-      // Parse spending limits
-      const isTestnet = cliOpts.chain === 'baseSepolia';
-      const maxTxUSD = localOpts.maxTx ? parseFloat(localOpts.maxTx) : (isTestnet ? 100 : 50);
-      const dailyUSD = localOpts.dailyLimit ? parseFloat(localOpts.dailyLimit) : (isTestnet ? 1000 : 500);
-
-      if (isNaN(maxTxUSD) || maxTxUSD <= 0) {
-        printError('--max-tx must be a positive number');
-        process.exit(1);
-      }
-      if (isNaN(dailyUSD) || dailyUSD <= 0) {
-        printError('--daily-limit must be a positive number');
-        process.exit(1);
-      }
+      // Spending limits: chain defaults (same on every testnet), exact to $0.000001, guardian tier 5x in wad.
+      // Guardian / emergency address: flag > env > owner; a supplied-but-invalid value is an error.
+      const defaults = defaultSpendingLimitsUSD(cliOpts.chain);
+      const maxTxUSD = localOpts.maxTx !== undefined ? parseUsdFlag(localOpts.maxTx, '--max-tx') : defaults.maxTxUSD;
+      const dailyUSD = localOpts.dailyLimit !== undefined ? parseUsdFlag(localOpts.dailyLimit, '--daily-limit') : defaults.dailyUSD;
+      const limits = spendingLimitsToWad(maxTxUSD, dailyUSD);
 
       const spinner = ora('Initializing Azeth participant...').start();
       const kit = await createKit(cliOpts);
+      spinner.stop(); // an invalid guardian / emergency input throws here, before anything is created
+      const resolved = resolveProtectionAddresses({
+        owner: kit.address, guardian: localOpts.guardian, emergencyWithdrawTo: localOpts.emergencyAddress,
+        guardianKey: process.env['AZETH_GUARDIAN_KEY'], emergencyAddress: process.env['AZETH_EMERGENCY_ADDRESS'],
+      });
+      spinner.start();
+      const guardianAddress = resolved.guardian;
+      const guardianSource = { input: 'CLI flag', env: 'AZETH_GUARDIAN_KEY', owner: 'self (owner EOA)' }[resolved.guardianSource];
+      const emergencyAddress = resolved.emergencyWithdrawTo;
 
-      // Resolve guardian address: CLI flag > AZETH_GUARDIAN_KEY env > self-guardian (owner)
-      let guardianAddress: `0x${string}` = kit.address;
-      let guardianSource = 'self (owner EOA)';
-
-      if (localOpts.guardian) {
-        if (!/^0x[0-9a-fA-F]{40}$/.test(localOpts.guardian)) {
-          spinner.stop();
-          printError(`Invalid guardian address: "${localOpts.guardian}"`);
-          process.exit(1);
-        }
-        guardianAddress = localOpts.guardian as `0x${string}`;
-        guardianSource = 'CLI flag';
-      } else {
-        const guardianKey = process.env['AZETH_GUARDIAN_KEY'];
-        if (guardianKey && /^0x[0-9a-fA-F]{64}$/.test(guardianKey.trim())) {
-          const guardianAccount = privateKeyToAccount(guardianKey.trim() as `0x${string}`);
-          guardianAddress = guardianAccount.address;
-          guardianSource = 'AZETH_GUARDIAN_KEY';
-        }
-      }
-
-      // Resolve emergency address: CLI flag > AZETH_EMERGENCY_ADDRESS env > owner EOA
-      let emergencyAddress: `0x${string}` = kit.address;
-      if (localOpts.emergencyAddress) {
-        if (!/^0x[0-9a-fA-F]{40}$/.test(localOpts.emergencyAddress)) {
-          spinner.stop();
-          printError(`Invalid emergency address: "${localOpts.emergencyAddress}"`);
-          process.exit(1);
-        }
-        emergencyAddress = localOpts.emergencyAddress as `0x${string}`;
-      } else {
-        const envEmergency = process.env['AZETH_EMERGENCY_ADDRESS'];
-        if (envEmergency && /^0x[0-9a-fA-F]{40}$/.test(envEmergency.trim())) {
-          emergencyAddress = envEmergency.trim() as `0x${string}`;
-        }
-      }
+      // Owner defaults are allowed (founder decision F-2) but never silent: warn before deploying.
+      const protection = classifyProtection({ owner: kit.address, guardian: guardianAddress, emergencyWithdrawTo: emergencyAddress });
+      if (protection.level === 'unprotected') { spinner.stop(); printUnprotectedWarning(protection); spinner.start(); }
 
       // Build guardrails (guardian limits are 5x standard limits)
       const guardrails: Guardrails = {
-        maxTxAmountUSD: BigInt(Math.round(maxTxUSD)) * 10n ** 18n,
-        dailySpendLimitUSD: BigInt(Math.round(dailyUSD)) * 10n ** 18n,
-        guardianMaxTxAmountUSD: BigInt(Math.round(maxTxUSD * 5)) * 10n ** 18n,
-        guardianDailySpendLimitUSD: BigInt(Math.round(dailyUSD * 5)) * 10n ** 18n,
+        ...limits,
         guardian: guardianAddress,
         emergencyWithdrawTo: emergencyAddress,
       };
 
-      // Default token whitelist: ETH + USDC + WETH
-      const defaultTokens: `0x${string}`[] = [
-        '0x0000000000000000000000000000000000000000',
-        TOKENS[cliOpts.chain].USDC,
-        TOKENS[cliOpts.chain].WETH,
-      ];
+      // Default token whitelist: native + USDC + WETH (no WETH on Arc: unpriced there)
+      const defaultTokens = getDefaultTokenWhitelist(cliOpts.chain);
 
       // Deploy smart account + register on trust registry
       spinner.text = `Deploying smart account on ${cliOpts.chain}...`;
@@ -179,14 +142,12 @@ export const initCommand = new Command('init')
       console.log();
       printField('Guardian', `${guardianAddress} (${guardianSource})`);
       printField('Emergency To', emergencyAddress);
-      printField('Max Tx', `$${maxTxUSD} (guardian: $${maxTxUSD * 5})`);
-      printField('Daily Limit', `$${dailyUSD} (guardian: $${dailyUSD * 5})`);
-
-      if (guardianAddress === kit.address) {
-        console.log();
-        console.log(chalk.yellow('  Warning: Guardian is set to your own address (self-guardian).'));
-        console.log(chalk.yellow('    For production, set AZETH_GUARDIAN_KEY or use --guardian <address>.'));
-      }
+      printField('Protection', protection.level === 'unprotected' ? chalk.red.bold('UNPROTECTED (see warning above)') : chalk.green('protected'));
+      printField('Max Tx', `${formatUsdLimit(limits.maxTxAmountUSD)} (guardian: ${formatUsdLimit(limits.guardianMaxTxAmountUSD)})`);
+      printField('Limit / 24 h', `${formatUsdLimit(limits.dailySpendLimitUSD)} in any 24 hours (guardian: ${formatUsdLimit(limits.guardianDailySpendLimitUSD)})`);
+      printField('Gas Fees', `their own budget per 24 hours, set at one tenth of the daily limit (${formatUsdLimit(limits.dailySpendLimitUSD / 10n)}) when the limits are set, in native currency`);
+      console.log(chalk.gray('  An operation over a limit is included on-chain, fails, and pays its fee from that budget.'));
+      console.log(chalk.gray('  The SDK simulates every operation first and does not send one that would fail.'));
 
       console.log();
       printSuccess('Smart account deployed and registered on the trust registry.');

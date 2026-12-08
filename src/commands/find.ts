@@ -15,11 +15,12 @@ interface FindResult {
 }
 
 export const findCommand = new Command('find')
-  .description('Find services by capability and reputation')
+  .description('Find services by capability (ranked by a reader\'s own view when --buyer is given; rule rep-v2.1)')
   .argument('[query]', 'Search query (matches name, description, or capabilities)')
   .option('--capability <cap>', 'Filter by specific capability')
   .option('--type <type>', 'Filter by entity type (agent|service|infrastructure)')
-  .option('--min-rep <score>', 'Minimum reputation score (0-100)')
+  .option('--min-rep <score>', 'Floor on the buyer\'s own-view score (-100..100); needs --buyer with payment history')
+  .option('--buyer <address>', 'Reader whose payment history ranks the results (no global score exists)')
   .option('--limit <n>', 'Maximum results', '10')
   .action(async (query: string | undefined, _opts, cmd: Command) => {
     try {
@@ -28,6 +29,7 @@ export const findCommand = new Command('find')
         capability?: string;
         type?: string;
         minRep?: string;
+        buyer?: string;
         limit: string;
       }>();
 
@@ -40,6 +42,11 @@ export const findCommand = new Command('find')
       if (localOpts.capability) params.set('capability', localOpts.capability);
       if (localOpts.type) params.set('entityType', localOpts.type);
       if (localOpts.minRep) params.set('minReputation', localOpts.minRep);
+      if (localOpts.buyer) {
+        if (!/^0x[0-9a-fA-F]{40}$/.test(localOpts.buyer)) throw new Error('Invalid --buyer address');
+        params.set('buyer', localOpts.buyer);
+        params.set('sortByReputation', 'true');
+      }
       params.set('limit', localOpts.limit);
 
       const response = await fetch(`${serverUrl}/api/v1/registry/discover?${params}`, {

@@ -6,7 +6,7 @@ import { printHeader, printField, printSuccess, printError, stripAnsi } from '..
 
 /** L-4: Parse --max-amount as human-readable USDC (e.g. "10" = 10 USDC, "0.50" = 0.50 USDC).
  *  Converts to atomic units (6 decimals) for consistency with MCP tool inputs.
- *  LOW-3 (Audit): Comma thousand-separators are intentionally stripped (e.g., "1,000.50" ->
+ *  LOW-3 (internal review): Comma thousand-separators are intentionally stripped (e.g., "1,000.50" ->
  *  "1000.50") as a CLI convenience for human-facing input. The SDK does NOT perform this
  *  normalization — machine callers should provide raw numeric strings. */
 function parseMaxAmount(value: string): bigint {
@@ -73,6 +73,7 @@ export const payCommand = new Command('pay')
       printField('Method', localOpts.method);
       printField('Status', result.response.status.toString());
       printField('Payment Made', result.paymentMade ? chalk.green('Yes') : chalk.gray('No'));
+      if (result.paymentMade) printField('Payment Path', describePaymentPath(result));
 
       if (result.paymentMade && result.amount !== undefined) {
         // USDC has 6 decimals
@@ -84,7 +85,7 @@ export const payCommand = new Command('pay')
         // F-5: Limit response body read to 1 MB to prevent memory exhaustion from huge responses
         const MAX_BODY_SIZE = 1_048_576;
         const contentLength = result.response.headers.get('content-length');
-        // Audit #10: Handle NaN from invalid Content-Length (NaN > X is always false)
+        // Internal review #10: Handle NaN from invalid Content-Length (NaN > X is always false)
         const parsedLength = contentLength ? Number(contentLength) : 0;
         if (contentLength && (!Number.isFinite(parsedLength) || parsedLength > MAX_BODY_SIZE)) {
           spinner.stop();
@@ -141,3 +142,14 @@ export const payCommand = new Command('pay')
       process.exit(1);
     }
   });
+
+/** Plain description of the path that paid (module payment, reserved slot, or the owner EOA). */
+export function describePaymentPath(r: { paymentMethod: string; slot?: { batchId: bigint; index: bigint; reused: boolean } }): string {
+  switch (r.paymentMethod) {
+    case 'smart-account': return 'smart account → PaymentAgreementModule.pay (Azeth seller)';
+    case 'smart-account-slot':
+      return `smart account → reserved payment slot #${r.slot?.batchId ?? '?'}/${r.slot?.index ?? '?'}${r.slot?.reused ? ' (re-sent, same payment)' : ''}`;
+    case 'x402': return 'owner EOA (no smart account)';
+    default: return r.paymentMethod;
+  }
+}
