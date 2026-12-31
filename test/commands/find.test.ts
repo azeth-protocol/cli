@@ -49,7 +49,7 @@ describe('find command', () => {
       text: vi.fn().mockResolvedValue(JSON.stringify({
         data: [
           { tokenId: '1', owner: '0xAABB', entityType: 'service', name: 'SwapService', capabilities: ['swap'] },
-          { tokenId: '2', owner: '0xCCDD', entityType: 'agent', name: 'DataAgent', capabilities: ['market-data'] },
+          { tokenId: '2', owner: '0xCCDD', entityType: 'infrastructure', name: 'DataNode', capabilities: ['market-data'] },
         ],
       })),
     });
@@ -71,6 +71,11 @@ describe('find command', () => {
     const allOutput = logSpy.mock.calls.map(c => String(c[0])).join('\n');
     const stripped = allOutput.replace(/\u001b\[[0-9;]*m/g, '');
     expect(stripped).toContain('Found 2');
+    const lines = stripped.split('\n');
+    const header = lines.find(line => line.includes('CAPABILITIES'))!;
+    const node = lines.find(line => line.includes('infrastructure'))!;
+    expect(node.indexOf('DataNode')).toBe(header.indexOf('NAME'));
+    expect(node.indexOf('market-data')).toBe(header.indexOf('CAPABILITIES'));
   });
 
   it('displays message when no results', async () => {
