@@ -93,7 +93,7 @@ export const findCommand = new Command('find')
       }
 
       printHeader(`Found ${results.length} Service${results.length > 1 ? 's' : ''}`);
-      const widths = [8, 18, 12, 20, 30];
+      const widths = [8, 18, 14, 20, 30];
       printTableHeader(['TOKEN', 'OWNER', 'TYPE', 'NAME', 'CAPABILITIES'], widths);
 
       for (const entry of results) {
