@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest';
 import { Command } from 'commander';
 
 vi.mock('dotenv', () => ({ default: { config: vi.fn() } }));
@@ -16,6 +16,9 @@ describe('discover command', () => {
   let errorSpy: ReturnType<typeof vi.spyOn>;
   let exitSpy: ReturnType<typeof vi.spyOn>;
   let originalFetch: typeof globalThis.fetch;
+
+  // The first import translates the large ABIs of @azeth/common. On a busy machine that takes longer than a test may
+  beforeAll(async () => { await import('../../src/commands/discover.js'); }, 120_000);
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -44,7 +47,6 @@ describe('discover command', () => {
       .addCommand(cmd);
   }
 
-  // First dynamic import after vi.resetModules() cold-loads @azeth/common (large ABIs)
   it('displays results in a table when services are found', { timeout: 15000 }, async () => {
     const responseData = {
       data: [

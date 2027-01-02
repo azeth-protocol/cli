@@ -2,7 +2,8 @@ import { Command } from 'commander';
 import chalk from 'chalk';
 import ora from 'ora';
 import { resolveOptions, createKit } from '../utils/config.js';
-import { printHeader, printField, printSuccess, printError, printTableHeader, printTableRow, stripAnsi } from '../utils/display.js';
+import { printHeader, printField, printError, stripAnsi } from '../utils/display.js';
+import { fail } from '../utils/errors.js';
 
 const skillsCommand = new Command('skills')
   .description('Manage participant capabilities on the trust registry');
@@ -31,7 +32,7 @@ skillsCommand
 
       if (!response.ok) {
         printHeader('Registered Capabilities');
-        console.log(chalk.yellow('  No registry entry found. Run "azeth init" first.'));
+        console.log(chalk.yellow('  No registry entry found. Run "azeth register" first.'));
         console.log();
         await kit.destroy();
         return;
@@ -58,7 +59,7 @@ skillsCommand
       if (entries.length === 0) {
         printHeader('Registered Capabilities');
         console.log(chalk.yellow('  No registry entry found for this address.'));
-        console.log(chalk.gray('  Run "azeth init" to register.'));
+        console.log(chalk.gray('  Run "azeth register" first.'));
       } else {
         const entry = entries[0];
         printHeader(`Capabilities for "${stripAnsi(entry.name)}"`);
@@ -82,40 +83,22 @@ skillsCommand
       console.log();
       await kit.destroy();
     } catch (err) {
-      printError(err instanceof Error ? err.message : String(err));
-      process.exit(1);
+      fail(err);
     }
   });
 
 skillsCommand
   .command('add')
-  .description('Add capabilities to your registry entry (via metadata update)')
+  .description('Not working yet: prints the capabilities and writes nothing. Use "azeth register" with the full list')
   .argument('<capabilities...>', 'Capabilities to add (space-separated)')
   .action(async (capabilities: string[], _opts, cmd: Command) => {
     try {
-      const cliOpts = resolveOptions(cmd);
-      const spinner = ora('Updating capabilities...').start();
-      const kit = await createKit(cliOpts);
-
-      // Update metadata with new capabilities
-      // Capabilities are stored as comma-separated string in the "capabilities" metadata key
-      const capString = capabilities.join(',');
-
-      // Use the trust registry module to update metadata
-      spinner.text = 'Writing capabilities to trust registry...';
-
-      // Note: This requires the participant to already be registered.
-      // The updateMetadata function writes to the on-chain registry.
-      printSuccess(`Capabilities to add: ${capabilities.join(', ')}`);
-      console.log(chalk.gray('  Note: On-chain metadata update requires an existing registry entry.'));
-      console.log(chalk.gray('  Use "azeth init" first if not yet registered.'));
-
-      spinner.stop();
-      console.log();
-      await kit.destroy();
+      resolveOptions(cmd);
+      printHeader('Nothing Was Written');
+      console.log(`  Capabilities: ${capabilities.map((c) => stripAnsi(c)).join(', ')}`);
+      console.log(chalk.yellow('  This command cannot change the registry yet. Run "azeth register" again with the full list of capabilities.'));
     } catch (err) {
-      printError(err instanceof Error ? err.message : String(err));
-      process.exit(1);
+      fail(err);
     }
   });
 

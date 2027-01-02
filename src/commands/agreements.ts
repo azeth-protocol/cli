@@ -1,11 +1,14 @@
 import { Command } from 'commander';
 import chalk from 'chalk';
 import ora from 'ora';
-import { resolveOptions, createKit } from '../utils/config.js';
-import { printHeader, printField, printSuccess, printError } from '../utils/display.js';
+import { tokenAmount } from '../utils/account-view.js';
+import { printHeader, printField, printSuccess, printError, printWarnings } from '../utils/display.js';
+import { fail } from '../utils/errors.js';
+import { invalid, openKit, withKit } from '../utils/run.js';
 
 const agreementsCommand = new Command('agreements')
-  .description('Manage recurring payment agreements');
+  .description('Recurring payment agreements: create, execute')
+  .option('--account <address>', 'The account that pays (default: your first)');
 
 agreementsCommand
   .command('create')
@@ -14,10 +17,9 @@ agreementsCommand
   .requiredOption('--token <address>', 'Payment token address (e.g., USDC)')
   .requiredOption('--amount <amount>', 'Payment amount per interval (in token smallest unit)')
   .requiredOption('--interval <seconds>', 'Payment interval in seconds (min 3600)')
-  .option('--max-executions <n>', 'Maximum number of payments (0 = unlimited)', '0')
+  .option('--max-executions <n>', 'Most amounts to pay in total (0: 365 amounts)', '0')
   .action(async (_opts, cmd: Command) => {
     try {
-      const cliOpts = resolveOptions(cmd);
       const localOpts = cmd.opts<{
         payee: string;
         token: string;
@@ -46,7 +48,7 @@ agreementsCommand
       }
 
       const spinner = ora('Creating payment agreement...').start();
-      const kit = await createKit(cliOpts);
+      const kit = await openKit(cmd);
 
       const result = await kit.createPaymentAgreement({
         payee: localOpts.payee as `0x${string}`,
@@ -65,14 +67,37 @@ agreementsCommand
       printField('Amount', localOpts.amount);
       printField('Interval', `${interval} seconds`);
       printField('Tx Hash', chalk.cyan(result.txHash));
-      printSuccess('Recurring payment agreement is active.');
+      const { agreement, obstacle } = result;
+      if (agreement) printField('At most in total', `${agreement.totalCap} (computed by the contract)`);
+      printSuccess(`The agreement exists. Its first payment is due in ${interval} seconds. Anybody can trigger a payment that is due.`);
+      printWarnings([
+        ...(obstacle ? [`As things are now, its next payment would be refused: ${obstacle}`] : []),
+        'A freeze, its end and a new owner key end every agreement for good.',
+      ]);
 
       console.log();
       await kit.destroy();
     } catch (err) {
-      printError(err instanceof Error ? err.message : String(err));
-      process.exit(1);
+      fail(err);
     }
   });
+
+agreementsCommand
+  .command('execute')
+  .description('Trigger the payment of an agreement that is due. Anybody can do this for any account, for example the payee; the account pays, and this key pays the gas')
+  .argument('<number>', 'Number of the agreement')
+  .option('--regular-only', 'One regular amount at most, whatever is due; the rest stays due. For a payee that takes only its exact price, or a token that moves only so much at once')
+  .action(async (raw: string, { regularOnly }: { regularOnly?: true }, cmd: Command) => withKit(cmd, async (kit, account) => {
+    if (!/^\d{1,78}$/.test(raw)) invalid('<number>', 'must be the number of an agreement.');
+    const agreementId = BigInt(raw);
+    const { payee, token } = await kit.getAgreement(agreementId, account);
+    const { txHash, amount, fee, moreDue, note } = await kit.executeAgreement(agreementId, account, regularOnly ? { regularOnly } : {});
+    printHeader('Agreement Paid');
+    printField('Paid', `${tokenAmount(kit.chainName, token, amount)} to ${payee}`);
+    if (fee > 0n) printField('Fee', tokenAmount(kit.chainName, token, fee));
+    printField('Tx Hash', chalk.cyan(txHash));
+    if (note) printWarnings([note]);
+    if (moreDue) console.log('  More is due and can be paid now: run this again.');
+  }, { anyKey: true }));
 
 export { agreementsCommand };

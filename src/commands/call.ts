@@ -1,22 +1,27 @@
 import { Command } from 'commander';
 import chalk from 'chalk';
 import ora from 'ora';
-import { resolveOptions, createKit } from '../utils/config.js';
 import { printHeader, printField, printSuccess, printError, stripAnsi } from '../utils/display.js';
+import { fail } from '../utils/errors.js';
+import { accountOption, openKit } from '../utils/run.js';
+import { againstPaying, colorPaymentMade, describePaymentPath } from './pay.js';
 
-export const callCommand = new Command('call')
+export const callCommand = accountOption(new Command('call'))
   .description('Call an x402 service — auto-pay (no automatic ratings: use "azeth reputation give")')
   .argument('<url>', 'URL of the service to call')
   .option('--method <method>', 'HTTP method (GET|POST|PUT|DELETE)', 'GET')
   .option('--body <json>', 'JSON request body')
   .option('--max-amount <amount>', 'Maximum payment in USDC (e.g., "1.00")')
+  .option('--agreement <id>', 'Ask under this payment agreement. If the seller refuses it, nothing is paid')
+  .option('--paid-tx <hash>', 'Show a payment that brought no answer once more, instead of paying again')
   .action(async (url: string, _opts, cmd: Command) => {
     try {
-      const cliOpts = resolveOptions(cmd);
       const localOpts = cmd.opts<{
         method: string;
         body?: string;
         maxAmount?: string;
+        agreement?: string;
+        paidTx?: string;
       }>();
 
       // Validate URL format
@@ -41,8 +46,9 @@ export const callCommand = new Command('call')
         }
       }
 
+      const again = againstPaying(localOpts);
       const spinner = ora('Connecting...').start();
-      const kit = await createKit(cliOpts);
+      const kit = await openKit(cmd);
 
       spinner.text = `Calling ${url}...`;
       const startTime = Date.now();
@@ -51,6 +57,7 @@ export const callCommand = new Command('call')
         method: localOpts.method,
         maxAmount: localOpts.maxAmount ? parseUSDC(localOpts.maxAmount) : undefined,
         body: localOpts.body,
+        ...again,
       });
 
       const elapsed = Date.now() - startTime;
@@ -61,7 +68,8 @@ export const callCommand = new Command('call')
       printField('Method', localOpts.method);
       printField('Status', colorStatus(result.response.status));
       printField('Time', `${elapsed}ms`);
-      printField('Payment', result.paymentMade ? chalk.green('Yes') : chalk.gray('No'));
+      printField('Payment', colorPaymentMade(result));
+      if (result.paymentMethod !== 'none') printField('Payment Path', describePaymentPath(result));
 
       if (result.paymentMade && result.amount !== undefined) {
         const usdcFormatted = (Number(result.amount) / 1_000_000).toFixed(6);
@@ -122,8 +130,7 @@ export const callCommand = new Command('call')
       console.log();
       await kit.destroy();
     } catch (err) {
-      printError(err instanceof Error ? err.message : String(err));
-      process.exit(1);
+      fail(err);
     }
   });
 

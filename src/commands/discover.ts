@@ -3,6 +3,7 @@ import ora from 'ora';
 import chalk from 'chalk';
 import { resolveOptions } from '../utils/config.js';
 import { printHeader, printTableHeader, printTableRow, printError, formatAddress, stripAnsi } from '../utils/display.js';
+import { fail } from '../utils/errors.js';
 
 interface DiscoveryEntry {
   tokenId: string;
@@ -140,7 +141,6 @@ export const discoverCommand = new Command('discover')
 
       console.log();
     } catch (err) {
-      printError(err instanceof Error ? err.message : String(err));
-      process.exit(1);
+      fail(err);
     }
   });

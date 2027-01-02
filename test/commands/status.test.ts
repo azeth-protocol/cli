@@ -3,6 +3,7 @@ import { Command } from 'commander';
 
 // Mock AzethKit
 const mockGetAllBalances = vi.fn();
+const mockGetAccountState = vi.fn();
 const mockDestroy = vi.fn();
 
 vi.mock('@azeth/sdk', () => ({
@@ -10,6 +11,7 @@ vi.mock('@azeth/sdk', () => ({
     create: vi.fn().mockResolvedValue({
       address: '0xABCDEF1234567890ABCDEF1234567890ABCDEF12' as `0x${string}`,
       getAllBalances: mockGetAllBalances,
+      getAccountState: mockGetAccountState,
       destroy: mockDestroy,
     }),
   },
@@ -136,6 +138,25 @@ describe('status command', () => {
     const stripped = allOutput.replace(/\u001b\[[0-9;]*m/g, '');
     expect(stripped).toContain('EOA');
     expect(stripped).toContain('$0.00');
+    // An empty list is no proof that this key has no account
+    expect(stripped).toMatch(/given an account later, name it with --account/);
+  });
+
+  it('shows for each account whether it can pay, what it used, and its warnings', async () => {
+    process.env['AZETH_PRIVATE_KEY'] = '0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef';
+    const [key, first, second, third] = ['1', '2', '3', '4'].map((d) => `0x${d.repeat(40)}`);
+    const row = (account: string | undefined, label: string) => ({ account, label, balances: [], totalUSD: 0n, totalUSDFormatted: '$0.00' });
+    mockGetAllBalances.mockResolvedValueOnce({ accounts: [row(key, 'EOA'), row(first, 'Account 1'), row(second, 'Account 2'), row(third, 'Account 3')], grandTotalUSDFormatted: '$0.00' });
+    const state = { frozen: false, usage: { spentUSD: 4n * 10n ** 18n }, limits: { dailyUSD: 10n ** 20n }, warnings: [] as string[] };
+    mockGetAccountState.mockImplementation(async (account: string) => {
+      if (account === third) throw new Error('down');
+      return account === first ? state : { ...state, frozen: true, warnings: ['The account is frozen.'] };
+    });
+    const { statusCommand } = await import('../../src/commands/status.js');
+    await new Command().addCommand(statusCommand).parseAsync(['status'], { from: 'user' });
+    expect(mockGetAccountState.mock.calls).toEqual([[first], [second], [third]]);
+    const text = logSpy.mock.calls.map((c) => String(c[0])).join('\n').replace(/\u001b\[[0-9;]*m/g, '');
+    expect(text).toMatch(/Can pay: {2}yes[\s\S]*\$4 of \$100[\s\S]*Can pay: {2}NO, it is frozen[\s\S]*Can pay: {2}unknown[\s\S]*- Account 2: The account is frozen\./);
   });
 
   it('exits with error when no private key is available', async () => {

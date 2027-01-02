@@ -6,6 +6,11 @@ export function stripAnsi(str: string): string {
   return str.replace(/[\u001b\u009b][[()#;?]*(?:[0-9]{1,4}(?:;[0-9]{0,4})*)?[0-9A-ORZcf-nqry=><]/g, '');
 }
 
+/** Text for one line of a terminal: without control characters, and without those that hide text or turn its direction. */
+export function plain(text: string): string {
+  return stripAnsi(text).replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]+/gu, ' ');
+}
+
 /** Print a labeled key-value pair */
 export function printField(label: string, value: string): void {
   console.log(`  ${chalk.gray(label + ':')}  ${value}`);
@@ -23,7 +28,13 @@ export function printSuccess(message: string): void {
   console.log(chalk.green(`  ${message}`));
 }
 
-/** Print an error message and exit */
+/** Print warnings under a header of their own. Nothing without any. */
+export function printWarnings(warnings: readonly string[]): void {
+  if (warnings.length > 0) printHeader('Warnings');
+  for (const warning of warnings) console.log(chalk.yellow(`  - ${plain(warning)}`));
+}
+
+/** Print an error message */
 export function printError(message: string): void {
   console.error(chalk.red(`Error: ${message}`));
 }

@@ -1,8 +1,9 @@
 import { Command } from 'commander';
 import chalk from 'chalk';
 import ora from 'ora';
-import { resolveOptions, createKit } from '../utils/config.js';
 import { printHeader, printField, printSuccess, printError, stripAnsi } from '../utils/display.js';
+import { fail } from '../utils/errors.js';
+import { accountOption, invalid, openKit } from '../utils/run.js';
 
 /** L-4: Parse --max-amount as human-readable USDC (e.g. "10" = 10 USDC, "0.50" = 0.50 USDC).
  *  Converts to atomic units (6 decimals) for consistency with MCP tool inputs.
@@ -19,18 +20,21 @@ function parseMaxAmount(value: string): bigint {
   return BigInt(whole) * 1_000_000n + BigInt(paddedFraction);
 }
 
-export const payCommand = new Command('pay')
+export const payCommand = accountOption(new Command('pay'))
   .description('Pay for an x402-gated service')
   .argument('<url>', 'URL of the x402-gated service')
   .option('--method <method>', 'HTTP method (GET|POST)', 'GET')
   .option('--max-amount <amount>', 'Maximum payment amount in USDC (e.g., "10" for 10 USDC)')
   .option('--body <json>', 'JSON request body (for POST)')
+  .option('--agreement <id>', 'Ask under this payment agreement. If the seller refuses it, nothing is paid')
+  .option('--paid-tx <hash>', 'Show a payment that brought no answer once more, instead of paying again')
   .action(async (url: string, _opts, cmd: Command) => {
     try {
-      const cliOpts = resolveOptions(cmd);
       const localOpts = cmd.opts<{
         method: string;
         maxAmount?: string;
+        agreement?: string;
+        paidTx?: string;
         body?: string;
       }>();
 
@@ -56,14 +60,16 @@ export const payCommand = new Command('pay')
         }
       }
 
+      const again = againstPaying(localOpts);
       const spinner = ora('Connecting...').start();
-      const kit = await createKit(cliOpts);
+      const kit = await openKit(cmd);
       spinner.text = `Fetching ${url}...`;
 
       const result = await kit.fetch402(url, {
         method: localOpts.method,
         maxAmount: localOpts.maxAmount ? parseMaxAmount(localOpts.maxAmount) : undefined,
         body: localOpts.body,
+        ...again,
       });
 
       spinner.stop();
@@ -72,8 +78,8 @@ export const payCommand = new Command('pay')
       printField('URL', url);
       printField('Method', localOpts.method);
       printField('Status', result.response.status.toString());
-      printField('Payment Made', result.paymentMade ? chalk.green('Yes') : chalk.gray('No'));
-      if (result.paymentMade) printField('Payment Path', describePaymentPath(result));
+      printField('Payment Made', colorPaymentMade(result));
+      if (result.paymentMethod !== 'none') printField('Payment Path', describePaymentPath(result));
 
       if (result.paymentMade && result.amount !== undefined) {
         // USDC has 6 decimals
@@ -138,18 +144,38 @@ export const payCommand = new Command('pay')
 
       await kit.destroy();
     } catch (err) {
-      printError(err instanceof Error ? err.message : String(err));
-      process.exit(1);
+      fail(err);
     }
   });
 
-/** Plain description of the path that paid (module payment, reserved slot, or the owner EOA). */
+/** The options that keep a payment from being made a second time.
+ *  @throws AzethError INVALID_INPUT for a malformed value */
+export function againstPaying({ agreement, paidTx }: { agreement?: string; paidTx?: string }): { agreementId?: bigint; paidTxHash?: `0x${string}` } {
+  if (agreement !== undefined && !/^\d{1,78}$/.test(agreement)) invalid('--agreement', 'must be the number of an agreement.');
+  if (paidTx !== undefined && !/^0x[0-9a-fA-F]{64}$/.test(paidTx)) invalid('--paid-tx', 'must be a transaction hash: 0x and 64 hex characters.');
+  return { ...(agreement !== undefined ? { agreementId: BigInt(agreement) } : {}), ...(paidTx !== undefined ? { paidTxHash: paidTx as `0x${string}` } : {}) };
+}
+
+/** Whether a payment was made, as far as anybody knows: a seller that answered a signed payment with an error can still settle it. */
+export function describePaymentMade(r: { paymentMade: boolean; settleableUntil?: number }): string {
+  if (r.settleableUntil === undefined) return r.paymentMade ? 'Yes' : 'No';
+  const ms = r.settleableUntil * 1000;
+  const until = ms < 8.64e15 ? new Date(ms).toISOString() : `second ${r.settleableUntil}`;
+  return `Not known. The seller answered with an error and can still settle it until ${until}. Pay nobody else for the same thing before that.`;
+}
+
+export function colorPaymentMade(r: { paymentMade: boolean; settleableUntil?: number }): string {
+  const text = describePaymentMade(r);
+  return r.settleableUntil !== undefined ? chalk.yellow(text) : r.paymentMade ? chalk.green(text) : chalk.gray(text);
+}
+
+/** Plain description of what the payment was. */
 export function describePaymentPath(r: { paymentMethod: string; slot?: { batchId: bigint; index: bigint; reused: boolean } }): string {
   switch (r.paymentMethod) {
-    case 'smart-account': return 'smart account → PaymentAgreementModule.pay (Azeth seller)';
+    case 'smart-account': return 'transfer of the account (seller with the Azeth toolkit)';
     case 'smart-account-slot':
-      return `smart account → reserved payment slot #${r.slot?.batchId ?? '?'}/${r.slot?.index ?? '?'}${r.slot?.reused ? ' (re-sent, same payment)' : ''}`;
-    case 'x402': return 'owner EOA (no smart account)';
+      return `reserved payment slot #${r.slot?.batchId ?? '?'}/${r.slot?.index ?? '?'} of the account${r.slot?.reused ? ' (re-sent, same payment)' : ''}`;
+    case 'agreement': return 'payment agreement of the account, nothing paid now';
     default: return r.paymentMethod;
   }
 }

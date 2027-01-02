@@ -1,9 +1,14 @@
+import { homedir } from 'node:os';
+import { join } from 'node:path';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { Command } from 'commander';
+import { AzethKit } from '@azeth/sdk';
+import { createProgram } from '../../src/program.js';
 import { resolveOptions, createKit, type CliOptions } from '../../src/utils/config.js';
 
 // Mock AzethKit.create so we never touch the network
-vi.mock('@azeth/sdk', () => ({
+vi.mock('@azeth/sdk', async (original) => ({
+  ...await original<object>(),
   AzethKit: {
     create: vi.fn().mockResolvedValue({
       address: '0xMOCK' as `0x${string}`,
@@ -22,25 +27,16 @@ vi.mock('../../src/utils/key-persistence.js', () => ({
 }));
 
 /** Build a Commander tree that mirrors the real CLI's global options
- *  so that optsWithGlobals() works correctly in resolveOptions().
- *
- *  When `omitChainDefault` is true, the --chain option has no Commander default,
- *  which lets the env-var fallback path in resolveOptions() activate. */
+ *  so that optsWithGlobals() works correctly in resolveOptions(). */
 function buildProgram(
   globalArgs: string[] = [],
   subArgs: string[] = [],
-  options?: { omitChainDefault?: boolean },
 ): Command {
   const program = new Command()
     .option('--private-key <key>', 'Private key')
     .option('--rpc-url <url>', 'RPC URL')
-    .option('--server-url <url>', 'Server URL');
-
-  if (options?.omitChainDefault) {
-    program.option('--chain <chain>', 'Chain to use');
-  } else {
-    program.option('--chain <chain>', 'Chain to use', 'baseSepolia');
-  }
+    .option('--server-url <url>', 'Server URL')
+    .option('--chain <chain>', 'Chain to use');
 
   const sub = new Command('test-sub').action(() => {});
   program.addCommand(sub);
@@ -81,32 +77,31 @@ describe('resolveOptions', () => {
     expect(opts.serverUrl).toBeUndefined();
   });
 
-  it('uses env var for chain when Commander has no default', () => {
-    // When the --chain option has no Commander default, opts.chain is undefined
-    // so the ?? fallback to process.env['AZETH_CHAIN'] activates
+  it('uses AZETH_CHAIN when there is no flag', () => {
     process.env['AZETH_CHAIN'] = 'base';
-    const sub = buildProgram([], [], { omitChainDefault: true });
-    const opts = resolveOptions(sub);
-
-    expect(opts.chain).toBe('base');
+    expect(resolveOptions(buildProgram()).chain).toBe('base');
   });
 
-  it('Commander default shadows env var for chain (known behavior)', () => {
-    // With Commander's default='baseSepolia', opts.chain is always 'baseSepolia'
-    // so the env var is never reached via ??
+  it('a flag comes before AZETH_CHAIN', () => {
     process.env['AZETH_CHAIN'] = 'base';
-    const sub = buildProgram();
-    const opts = resolveOptions(sub);
-
-    // Commander default wins over env var
-    expect(opts.chain).toBe('baseSepolia');
+    expect(resolveOptions(buildProgram(['--chain', 'arcTestnet'])).chain).toBe('arcTestnet');
   });
 
-  it('flag overrides Commander default for chain', () => {
-    const sub = buildProgram(['--chain', 'base']);
-    const opts = resolveOptions(sub);
+  it('takes the names the documents allow, trims, counts a blank variable as unset, and refuses the rest', () => {
+    process.env['AZETH_CHAIN'] = ' base-sepolia\n';
+    expect(resolveOptions(buildProgram()).chain).toBe('baseSepolia');
+    // `arc` is the testnet
+    expect(resolveOptions(buildProgram(['--chain', 'arc'])).chain).toBe('arcTestnet');
+    process.env['AZETH_CHAIN'] = ' ';
+    expect(resolveOptions(buildProgram()).chain).toBe('baseSepolia');
+    for (const bad of ['solana', 'constructor', '__proto__']) expect(() => resolveOptions(buildProgram(['--chain', bad]))).toThrow(/Invalid chain/);
+  });
 
-    expect(opts.chain).toBe('base');
+  it('the real program has no default for --chain, or the variable would never count', () => {
+    process.env['AZETH_CHAIN'] = 'base';
+    const program = createProgram();
+    expect(program.options.find((o) => o.long === '--chain')?.defaultValue).toBeUndefined();
+    expect(resolveOptions(program.commands.find((c) => c.name() === 'status')!).chain).toBe('base');
   });
 
   it('does not include privateKey in resolved options (read from env at createKit time)', () => {
@@ -156,13 +151,6 @@ describe('resolveOptions', () => {
       rpcUrl: 'https://rpc.test',
       serverUrl: 'https://server.test',
     });
-  });
-
-  it('falls back to baseSepolia when neither flag nor env provides chain', () => {
-    const sub = buildProgram([], [], { omitChainDefault: true });
-    const opts = resolveOptions(sub);
-
-    expect(opts.chain).toBe('baseSepolia');
   });
 });
 
@@ -246,5 +234,35 @@ describe('createKit slot store (persisted payment-slot allocation)', () => {
       if (prevKey === undefined) delete process.env['AZETH_PRIVATE_KEY']; else process.env['AZETH_PRIVATE_KEY'] = prevKey;
       if (prevDir === undefined) delete process.env['AZETH_SLOT_DIR']; else process.env['AZETH_SLOT_DIR'] = prevDir;
     }
+  });
+});
+
+describe('createKit order store', () => {
+  it('passes AZETH_ORDER_DIR to the SDK as orderStoreDir, otherwise ~/.azeth/orders', async () => {
+    const { AzethKit } = await import('@azeth/sdk');
+    vi.stubEnv('AZETH_PRIVATE_KEY', `0x${'11'.repeat(32)}`);
+    try {
+      for (const [value, dir] of [['/tmp/azeth-cli-test-orders', '/tmp/azeth-cli-test-orders'], ['', join(homedir(), '.azeth', 'orders')]] as const) {
+        vi.stubEnv('AZETH_ORDER_DIR', value);
+        await createKit({ chain: 'baseSepolia' });
+        expect(AzethKit.create).toHaveBeenLastCalledWith(expect.objectContaining({ orderStoreDir: dir }));
+      }
+    } finally { vi.unstubAllEnvs(); }
+  });
+});
+
+describe('createKit and the key of a guardian', () => {
+  it('hands no guardian key and no automatic signing on, whatever the environment says', async () => {
+    vi.stubEnv('AZETH_PRIVATE_KEY', `0x${'11'.repeat(32)}`);
+    vi.stubEnv('AZETH_GUARDIAN_KEY', `0x${'22'.repeat(32)}`);
+    vi.stubEnv('AZETH_GUARDIAN_AUTO_SIGN', 'true');
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await createKit({ chain: 'baseSepolia' });
+    const config = JSON.stringify(vi.mocked(AzethKit.create).mock.lastCall![0]);
+    expect(config).not.toMatch(/guardianKey|AutoSign|2222/);
+    expect(String(error.mock.calls[0]![0])).toMatch(/ignored/);
+    expect(String(error.mock.calls[0]![0])).not.toContain('2222');
+    vi.unstubAllEnvs();
+    error.mockRestore();
   });
 });

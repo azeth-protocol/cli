@@ -1,11 +1,13 @@
 import { Command } from 'commander';
 import chalk from 'chalk';
 import ora from 'ora';
-import { resolveOptions, createKit } from '../utils/config.js';
+import { resolveOptions } from '../utils/config.js';
 import { printHeader, printField, printSuccess, printError } from '../utils/display.js';
+import { fail } from '../utils/errors.js';
+import { accountOption, openKit } from '../utils/run.js';
 import type { EntityType } from '@azeth/common';
 
-export const registerCommand = new Command('register')
+export const registerCommand = accountOption(new Command('register'))
   .description('Register a participant on the ERC-8004 trust registry')
   .requiredOption('--name <name>', 'Participant name')
   .requiredOption('--description <desc>', 'Participant description')
@@ -73,7 +75,7 @@ export const registerCommand = new Command('register')
       }
 
       const spinner = ora('Creating AzethKit instance...').start();
-      const kit = await createKit(cliOpts);
+      const kit = await openKit(cmd, cliOpts);
       spinner.text = `Registering "${localOpts.name}" on ${cliOpts.chain}...`;
 
       const result = await kit.publishService({
@@ -101,7 +103,6 @@ export const registerCommand = new Command('register')
 
       await kit.destroy();
     } catch (err) {
-      printError(err instanceof Error ? err.message : String(err));
-      process.exit(1);
+      fail(err);
     }
   });

@@ -1,199 +1,113 @@
 import { Command } from 'commander';
 import chalk from 'chalk';
-import ora from 'ora';
-import { formatUnits, parseUnits } from 'viem';
-import { TOKENS, type Guardrails } from '@azeth/common';
-import { GuardianModuleAbi } from '@azeth/common/abis';
-import type { GuardrailChangeInput } from '@azeth/sdk';
-import { createKit, resolveOptions } from '../utils/config.js';
-import { printHeader, printField, printSuccess, printError } from '../utils/display.js';
-import { formatUsdLimit, parseUsdFlag } from '../utils/limits.js';
+import type { AccountLimits, SupportedChainName } from '@azeth/common';
+import type { OpenAllowance } from '@azeth/sdk';
+import { printAccountState, printLimits, printOpenProposals, tokenAmount } from '../utils/account-view.js';
+import { printField, printHeader, printSuccess, printWarnings } from '../utils/display.js';
+import { parseAmountFlag, parseWholeFlag } from '../utils/limits.js';
+import { addressFlag, invalid, tokenFlag, withKit } from '../utils/run.js';
 
-const NATIVE = '0x0000000000000000000000000000000000000000' as const;
-const isAddress = (a: string): a is `0x${string}` => /^0x[0-9a-fA-F]{40}$/.test(a);
-const iso = (s: bigint): string => new Date(Number(s) * 1000).toISOString();
+/** Limits as flags. Dollars in whole units, gas in whole units of the native currency. */
+export interface LimitFlags { maxTx?: string; daily?: string; guardianMaxTx?: string; guardianDaily?: string; gasBudget?: string }
 
-/** Build the change request from the CLI flags (unspecified fields keep their value).
- *  @throws Error when no flag is given or a value is malformed */
-export function changesFromFlags(opts: { maxTx?: string; daily?: string; guardianMaxTx?: string; guardianDaily?: string; guardian?: string; emergency?: string }): GuardrailChangeInput {
-  const out: GuardrailChangeInput = {};
-  if (opts.maxTx !== undefined) out.maxTxAmountUSD = parseUsdFlag(opts.maxTx, '--max-tx');
-  if (opts.daily !== undefined) out.dailySpendLimitUSD = parseUsdFlag(opts.daily, '--daily');
-  if (opts.guardianMaxTx !== undefined) out.guardianMaxTxAmountUSD = parseUsdFlag(opts.guardianMaxTx, '--guardian-max-tx');
-  if (opts.guardianDaily !== undefined) out.guardianDailySpendLimitUSD = parseUsdFlag(opts.guardianDaily, '--guardian-daily');
-  if (opts.guardian !== undefined) { if (!isAddress(opts.guardian)) throw new Error('--guardian must be a 0x address'); out.guardian = opts.guardian; }
-  if (opts.emergency !== undefined) { if (!isAddress(opts.emergency)) throw new Error('--emergency must be a 0x address'); out.emergencyWithdrawTo = opts.emergency; }
-  if (Object.keys(out).length === 0) throw new Error('Nothing to change: give at least one of --max-tx, --daily, --guardian-max-tx, --guardian-daily, --guardian, --emergency.');
-  return out;
+export const limitOptions = (cmd: Command): Command => cmd
+  .option('--max-tx <usd>', 'Largest single payment the owner key may make alone, in USD')
+  .option('--daily <usd>', 'Most spending in any 24 hours with the owner key alone, in USD')
+  .option('--guardian-max-tx <usd>', 'Largest single payment both keys may sign together, in USD')
+  .option('--guardian-daily <usd>', 'Most spending in any 24 hours with both keys, in USD')
+  .option('--gas-budget <amount>', 'Most gas fees in any 24 hours, in the native currency');
+
+/** The limits that the flags name, in the units of the contract. Zero is a limit too.
+ *  @throws AzethError INVALID_INPUT without any flag or for a value that is no plain number */
+export function limitsFromFlags(flags: LimitFlags): Partial<AccountLimits> {
+  const amount = (raw: string, flag: string): bigint => (/^0+(\.0+)?$/.test(raw.trim()) ? 0n : parseAmountFlag(raw, 18, flag));
+  const limits: Partial<AccountLimits> = {
+    ...(flags.maxTx !== undefined ? { maxPaymentUSD: amount(flags.maxTx, '--max-tx') } : {}),
+    ...(flags.daily !== undefined ? { dailyUSD: amount(flags.daily, '--daily') } : {}),
+    ...(flags.guardianMaxTx !== undefined ? { guardianMaxPaymentUSD: amount(flags.guardianMaxTx, '--guardian-max-tx') } : {}),
+    ...(flags.guardianDaily !== undefined ? { guardianDailyUSD: amount(flags.guardianDaily, '--guardian-daily') } : {}),
+    ...(flags.gasBudget !== undefined ? { gasBudgetWei: amount(flags.gasBudget, '--gas-budget') } : {}),
+  };
+  if (Object.keys(limits).length === 0) invalid('--max-tx, --daily, --guardian-max-tx, --guardian-daily, --gas-budget', 'nothing to change: give at least one of them.');
+  return limits;
 }
 
-function printRails(title: string, g: Guardrails): void {
-  printField(`${title} per payment`, formatUsdLimit(g.maxTxAmountUSD));
-  printField(`${title} per 24 hours`, formatUsdLimit(g.dailySpendLimitUSD));
-  printField(`${title} guardian tier`, `${formatUsdLimit(g.guardianMaxTxAmountUSD)} per payment, ${formatUsdLimit(g.guardianDailySpendLimitUSD)} per 24 hours`);
-  printField(`${title} guardian`, g.guardian);
-  printField(`${title} emergency`, g.emergencyWithdrawTo);
-}
-
-async function run(cmd: Command, fn: (kit: Awaited<ReturnType<typeof createKit>>) => Promise<void>): Promise<void> {
-  try {
-    const kit = await createKit(resolveOptions(cmd));
-    try { await fn(kit); } finally { await kit.destroy(); }
-  } catch (err) {
-    printError(err instanceof Error ? err.message : String(err));
-    process.exit(1);
-  }
+export function printOpenAllowances(allowances: readonly OpenAllowance[], chain: SupportedChainName): void {
+  printWarnings(allowances.map(({ token, spender, amount }) => `${spender} can still take ${tokenAmount(chain, token, amount)} (${token}), past every limit. Take it back: azeth limits revoke --token ${token} --spender ${spender}`));
 }
 
 const limitsCommand = new Command('limits')
-  .description('Your account\'s limits: show, propose (tightening at once; anything else after 24 hours, vetoable by the guardian), apply, cancel')
-  .option('--account <address>', 'Smart account (default: your first)');
-
-limitsCommand
-  .command('propose')
-  .description('Propose new limits; unspecified ones keep their value')
-  .option('--max-tx <usd>', 'Per-payment cap in USD')
-  .option('--daily <usd>', 'Limit for any 24 hours in USD')
-  .option('--guardian-max-tx <usd>', 'Per-payment cap with the guardian\'s co-signature')
-  .option('--guardian-daily <usd>', 'Limit for any 24 hours with the guardian\'s co-signature')
-  .option('--guardian <address>', 'New guardian (24-hour, vetoable change)')
-  .option('--emergency <address>', 'New emergency address (24-hour, vetoable change)')
-  .action(async (opts: Parameters<typeof changesFromFlags>[0], cmd: Command) => run(cmd, async (kit) => {
-    const changes = changesFromFlags(opts);
-    const account = cmd.optsWithGlobals<{ account?: `0x${string}` }>().account;
-    const spinner = ora('Proposing...').start();
-    const r = await kit.proposeLimits(changes, account);
-    spinner.stop();
-    printHeader(r.outcome === 'applied' ? 'Limits Changed (applied now)' : 'Limit Change Pending');
-    printRails('Before', r.previous);
-    printRails('Proposed', r.proposed);
-    if (r.executeAfter !== undefined) printField('Takes effect', `when you apply it, from ${iso(r.executeAfter)} (azeth limits apply)`);
-    printField('Tx Hash', chalk.cyan(r.txHash));
-    printSuccess(r.message);
-  }));
+  .description('What your account may do: show it, and make it tighter at once. Looser needs the guardian: "azeth propose"')
+  .option('--account <address>', 'Your account (default: your first)');
 
 limitsCommand
   .command('show')
-  .description('Show the limits, the pending change and the recent payment-slot batches')
-  .action(async (_opts, cmd: Command) => run(cmd, async (kit) => {
-    const account = cmd.optsWithGlobals<{ account?: `0x${string}` }>().account ?? await kit.resolveSmartAccount();
-    const [pending, batches] = await Promise.all([kit.getPendingLimitsChange(account), kit.listPaymentBatches({ account, limit: 10 })]);
-    printHeader(`Limits of ${account}`);
-    if (pending) {
-      printRails('Current', pending.current);
-      if (pending.proposed) printRails('Pending', pending.proposed);
-      printField('Pending status', `${pending.status}, from ${iso(pending.executeAfter)}${pending.loosens.length ? ` (loosens ${pending.loosens.join(', ')})` : ''}`);
-    } else {
-      console.log(chalk.green('No pending change.'));
-    }
-    for (const b of batches.batches) {
-      printField(`Slot batch #${b.batchId}`, `${b.status}, ${b.count} slots, expires ${iso(b.expiry)}`);
-    }
+  .description('Keys, limits and their use, tokens, modules, freeze, exit, warnings and the changes that wait for the guardian')
+  .action(async (_opts, cmd: Command) => withKit(cmd, async (kit, named) => {
+    const account = named ?? await kit.resolveSmartAccount();
+    const [state, proposals] = await Promise.all([kit.getAccountState(account), kit.listProposals(account)]);
+    printHeader(`Account ${account} on ${kit.chainName}`);
+    printAccountState(state, kit.chainName);
+    await printOpenProposals(proposals, state, kit.modules);
+  }, { anyKey: true }));
+
+limitOptions(limitsCommand.command('tighten'))
+  .description('Lower one or more limits, at once and without the guardian. Ends all open payment slots')
+  .action(async (flags: LimitFlags, cmd: Command) => withKit(cmd, async (kit) => {
+    const { txHash, before, after } = await kit.tighten(limitsFromFlags(flags));
+    printHeader('Before');
+    printLimits(before, kit.chainName);
+    printHeader('Now');
+    printLimits(after, kit.chainName);
+    printField('Tx Hash', chalk.cyan(txHash));
+    printSuccess('The lower limits are in force. A higher one needs the guardian: azeth propose limits');
   }));
 
 limitsCommand
-  .command('apply')
-  .description('Apply the pending change after its 24-hour delay')
-  .action(async (_opts, cmd: Command) => run(cmd, async (kit) => {
-    const r = await kit.applyLimitsChange(cmd.optsWithGlobals<{ account?: `0x${string}` }>().account);
-    printRails('Now', r.applied);
-    printField('Tx Hash', chalk.cyan(r.txHash));
-    printSuccess('The pending change is in force.');
+  .command('remove-token')
+  .description('Stop spending a token, at once and without the guardian')
+  .argument('<token>', 'Symbol or address; "native" for the native currency')
+  .action(async (raw: string, _opts, cmd: Command) => withKit(cmd, async (kit) => {
+    const { txHash, openAllowances } = await kit.removeToken(tokenFlag(raw, kit.chainName, '<token>'));
+    printField('Tx Hash', chalk.cyan(txHash));
+    printSuccess('The account cannot spend this token any more.');
+    printOpenAllowances(openAllowances, kit.chainName);
   }));
 
 limitsCommand
-  .command('cancel')
-  .description('Cancel the pending change')
-  .action(async (_opts, cmd: Command) => run(cmd, async (kit) => {
-    const r = await kit.cancelLimitsChange(cmd.optsWithGlobals<{ account?: `0x${string}` }>().account);
-    printField('Tx Hash', chalk.cyan(r.txHash));
-    printSuccess('Pending change cancelled; the current limits stay in force.');
+  .command('remove-spender')
+  .description('Stop giving allowances to an address, at once and without the guardian')
+  .argument('<address>', 'The spender')
+  .action(async (raw: string, _opts, cmd: Command) => withKit(cmd, async (kit) => {
+    const { txHash, openAllowances } = await kit.removeSpender(addressFlag(raw, '<address>'));
+    printField('Tx Hash', chalk.cyan(txHash));
+    printSuccess('This address gets no further allowance.');
+    printOpenAllowances(openAllowances, kit.chainName);
   }));
 
-/** Resolve "USDC", "ETH"/"native" or an address. */
-export function resolveTokenFlag(raw: string, chain: keyof typeof TOKENS): `0x${string}` | null {
-  const t = raw.trim();
-  if (/^(eth|native)$/i.test(t)) return NATIVE;
-  if (/^usdc$/i.test(t)) return TOKENS[chain].USDC;
-  return isAddress(t) ? t : null;
-}
-
-const emergencyCommand = new Command('emergency')
-  .description('Emergency withdrawal to your registered emergency address: start (1-hour delay), execute, cancel')
-  .option('--account <address>', 'Smart account (default: your first)');
-
-emergencyCommand
-  .command('start')
-  .description('Start an emergency withdrawal of one token (executable after one hour, within 24 hours)')
-  .option('--token <token>', 'USDC, ETH (native) or a token address', 'USDC')
-  .action(async (opts: { token: string }, cmd: Command) => run(cmd, async (kit) => {
-    const token = resolveTokenFlag(opts.token, kit.chainName);
-    if (!token) throw new Error(`Unknown token "${opts.token}"`);
-    const r = await kit.startEmergencyWithdrawal(token, cmd.optsWithGlobals<{ account?: `0x${string}` }>().account);
-    printField('Destination', r.destination);
-    printField('Executable', `${iso(r.executeAfter)} – ${iso(r.executableUntil)}`);
-    printField('Tx Hash', chalk.cyan(r.txHash));
-    printSuccess(r.message);
-  }));
-
-emergencyCommand
-  .command('execute')
-  .description('Execute a due emergency withdrawal (default: the whole balance)')
-  .option('--amount <amount>', 'Amount in token units (USDC or native)')
-  .action(async (opts: { amount?: string }, cmd: Command) => run(cmd, async (kit) => {
-    const account = cmd.optsWithGlobals<{ account?: `0x${string}` }>().account;
-    let amount: bigint | undefined;
-    if (opts.amount !== undefined) {
-      const pending = await kit.publicClient.readContract({
-        address: kit.addresses.guardianModule, abi: GuardianModuleAbi,
-        functionName: 'getPendingEmergency', args: [account ?? await kit.resolveSmartAccount()],
-      }) as { token: `0x${string}` };
-      const decimals = pending.token === NATIVE ? 18 : pending.token.toLowerCase() === TOKENS[kit.chainName].USDC.toLowerCase() ? 6 : undefined;
-      if (decimals === undefined) throw new Error('--amount is supported for USDC and the native currency only; omit it to withdraw the whole balance.');
-      amount = parseUnits(opts.amount, decimals);
-    }
-    const r = await kit.executeEmergencyWithdrawal({ ...(account ? { account } : {}), ...(amount !== undefined ? { amount } : {}) });
-    const decimals = r.token === NATIVE ? 18 : r.token.toLowerCase() === TOKENS[kit.chainName].USDC.toLowerCase() ? 6 : undefined;
-    printField('Moved', decimals !== undefined ? formatUnits(r.amount, decimals) : r.amount.toString());
-    printField('To', `${r.to} (registered emergency address)`);
-    printField('Tx Hash', chalk.cyan(r.txHash));
-  }));
-
-emergencyCommand
-  .command('cancel')
-  .description('Cancel a started emergency withdrawal')
-  .action(async (_opts, cmd: Command) => run(cmd, async (kit) => {
-    const r = await kit.cancelEmergencyWithdrawal(cmd.optsWithGlobals<{ account?: `0x${string}` }>().account);
-    printField('Tx Hash', chalk.cyan(r.txHash));
-    printSuccess('Emergency withdrawal cancelled; nothing moved.');
-  }));
-
-const slotsCommand = new Command('slots')
-  .description('Reserved payment-slot batches: list, release the unused slots of expired ones')
-  .option('--account <address>', 'Smart account (default: your first)');
-
-slotsCommand
-  .command('list')
-  .description('List the recent batches with their status (live, void, releasable, released)')
-  .action(async (_opts, cmd: Command) => run(cmd, async (kit) => {
-    const list = await kit.listPaymentBatches({ account: cmd.optsWithGlobals<{ account?: `0x${string}` }>().account });
-    if (list.batches.length === 0) { console.log(chalk.green('No payment-slot batches.')); return; }
-    for (const b of list.batches) printField(`#${b.batchId}`, `${b.status}, ${b.count} slots (${b.released} checked), expires ${iso(b.expiry)}`);
-  }));
-
-slotsCommand
-  .command('release')
-  .description('Release the unused slots of expired batches (a batch that has not expired is refused)')
-  .option('--batch <id>', 'Only this batch')
-  .action(async (opts: { batch?: string }, cmd: Command) => run(cmd, async (kit) => {
-    if (opts.batch !== undefined && !/^\d+$/.test(opts.batch)) throw new Error('--batch must be a batch number');
-    const r = await kit.releasePaymentBatches({
-      account: cmd.optsWithGlobals<{ account?: `0x${string}` }>().account,
-      ...(opts.batch !== undefined ? { batchId: BigInt(opts.batch) } : {}),
+limitsCommand
+  .command('allowances')
+  .description('Allowances somebody can still use')
+  .option('--spender <address>', 'Ask about this address too, such as a removed module')
+  .option('--from-block <n>', 'Read the events since this block too: the only way to find allowances to addresses nobody named')
+  .action(async (flags: { spender?: string; fromBlock?: string }, cmd: Command) => withKit(cmd, async (kit, account) => {
+    const found = await kit.findOpenAllowances({
+      account, ...(flags.spender !== undefined ? { spenders: [addressFlag(flags.spender, '--spender')] } : {}),
+      ...(flags.fromBlock !== undefined ? { fromBlock: BigInt(parseWholeFlag(flags.fromBlock, '--from-block')) } : {}),
     });
-    for (const b of r.released) printField(`Released #${b.batchId}`, `${b.unusedSlots} unused slots, ${formatUsdLimit(b.freedUSD)} freed, tx ${b.txHashes.join(', ')}`);
-    for (const b of r.notExpired) printField(`Not expired #${b.batchId}`, `${b.status}, expires ${iso(b.expiry)}`);
-    if (r.released.length === 0) console.log(chalk.gray('Nothing released.'));
+    if (found.length === 0) console.log(`  No open allowance among the known tokens and spenders${flags.fromBlock === undefined ? '. Others are found only with --from-block' : ''}.`);
+    printOpenAllowances(found, kit.chainName);
+  }, { anyKey: true }));
+
+limitsCommand
+  .command('revoke')
+  .description('Take an allowance back, also while the account is frozen')
+  .requiredOption('--token <token>', 'Symbol or address')
+  .requiredOption('--spender <address>', 'Who has the allowance')
+  .action(async (flags: { token: string; spender: string }, cmd: Command) => withKit(cmd, async (kit) => {
+    const txHash = await kit.revokeAllowance({ token: tokenFlag(flags.token, kit.chainName, '--token'), spender: addressFlag(flags.spender, '--spender') });
+    printField('Tx Hash', chalk.cyan(txHash));
+    printSuccess('The allowance is zero.');
   }));
 
-export { limitsCommand, emergencyCommand, slotsCommand };
+export { limitsCommand };

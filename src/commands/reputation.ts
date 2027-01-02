@@ -1,8 +1,9 @@
 import { Command } from 'commander';
 import chalk from 'chalk';
 import ora from 'ora';
-import { resolveOptions, createKit } from '../utils/config.js';
-import { printHeader, printField, printSuccess, printError } from '../utils/display.js';
+import { printHeader, printField, printSuccess } from '../utils/display.js';
+import { fail } from '../utils/errors.js';
+import { accountOption, openKit } from '../utils/run.js';
 
 const MAX_UINT256 = (1n << 256n) - 1n;
 
@@ -13,7 +14,7 @@ export function parseAgentId(s: string): bigint | null {
   return n <= MAX_UINT256 ? n : null;
 }
 
-const reputationCommand = new Command('reputation')
+const reputationCommand = accountOption(new Command('reputation'))
   .description('Ratings and reputation (open rule rep-v2.1: your own view, public complaints, unverified facts; no global score)');
 
 reputationCommand
@@ -25,7 +26,7 @@ reputationCommand
       const agentId = parseAgentId(agentIdStr);
       if (agentId === null) throw new Error('Agent ID must be a non-negative integer below 2^256');
       const spinner = ora('Fetching reputation...').start();
-      const kit = await createKit(resolveOptions(cmd));
+      const kit = await openKit(cmd);
       const r = await kit.getReputation(agentId);
       spinner.stop();
 
@@ -49,8 +50,7 @@ reputationCommand
       console.log();
       await kit.destroy();
     } catch (err) {
-      printError(err instanceof Error ? err.message : String(err));
-      process.exit(1);
+      fail(err);
     }
   });
 
@@ -70,7 +70,7 @@ reputationCommand
       if (!Number.isFinite(rating) || rating < -100 || rating > 100) throw new Error('Rating must be a number between -100 and 100');
       if (opts.tag !== undefined && (opts.tag.length > 64 || !/^[\x20-\x7E]*$/.test(opts.tag))) throw new Error('Tag must be at most 64 printable characters');
       const spinner = ora('Rating...').start();
-      const kit = await createKit(resolveOptions(cmd));
+      const kit = await openKit(cmd);
       const txHash = await kit.rate({ agentId, value: rating, tag1: opts.tag, feedbackURI: opts.uri, endpoint: opts.endpoint });
       spinner.stop();
       printHeader('Rating recorded');
@@ -80,8 +80,7 @@ reputationCommand
       printSuccess('It weighs what this account paid the seller in the 90 days before now (minus refunds).');
       await kit.destroy();
     } catch (err) {
-      printError(err instanceof Error ? err.message : String(err));
-      process.exit(1);
+      fail(err);
     }
   });
 
@@ -93,13 +92,12 @@ reputationCommand
     try {
       const agentId = parseAgentId(agentIdStr);
       if (agentId === null) throw new Error('Agent ID must be a non-negative integer below 2^256');
-      const kit = await createKit(resolveOptions(cmd));
+      const kit = await openKit(cmd);
       const txHash = await kit.withdrawRating(agentId);
       printSuccess(`Rating withdrawn (tx ${txHash}).`);
       await kit.destroy();
     } catch (err) {
-      printError(err instanceof Error ? err.message : String(err));
-      process.exit(1);
+      fail(err);
     }
   });
 
@@ -116,13 +114,12 @@ reputationCommand
       if (agentId === null) throw new Error('Agent ID must be a non-negative integer below 2^256');
       if (!/^0x[0-9a-fA-F]{40}$/.test(client)) throw new Error('Invalid client address');
       if (!/^\d+$/.test(indexStr)) throw new Error('feedbackIndex must be a non-negative integer');
-      const kit = await createKit(resolveOptions(cmd));
+      const kit = await openKit(cmd);
       const txHash = await kit.respondToRating({ agentId, client: client as `0x${string}`, feedbackIndex: BigInt(indexStr), responseURI });
       printSuccess(`Response recorded (tx ${txHash}).`);
       await kit.destroy();
     } catch (err) {
-      printError(err instanceof Error ? err.message : String(err));
-      process.exit(1);
+      fail(err);
     }
   });
 

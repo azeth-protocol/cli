@@ -3,6 +3,7 @@ import chalk from 'chalk';
 import ora from 'ora';
 import { resolveOptions } from '../utils/config.js';
 import { printHeader, printTableHeader, printTableRow, printError, formatAddress, stripAnsi } from '../utils/display.js';
+import { fail } from '../utils/errors.js';
 
 interface FindResult {
   tokenId: string;
@@ -93,7 +94,7 @@ export const findCommand = new Command('find')
       }
 
       printHeader(`Found ${results.length} Service${results.length > 1 ? 's' : ''}`);
-      const widths = [8, 18, 12, 20, 30];
+      const widths = [8, 18, 14, 20, 30];
       printTableHeader(['TOKEN', 'OWNER', 'TYPE', 'NAME', 'CAPABILITIES'], widths);
 
       for (const entry of results) {
@@ -111,8 +112,7 @@ export const findCommand = new Command('find')
 
       console.log();
     } catch (err) {
-      printError(err instanceof Error ? err.message : String(err));
-      process.exit(1);
+      fail(err);
     }
   });
 
